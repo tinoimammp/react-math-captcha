@@ -97,7 +97,7 @@ export function useCaptcha(options: UseCaptchaOptions = {}): UseCaptchaReturn {
           })
           const tokenData = (await tokenRes.json()) as CaptchaRevealTokenResponse
           if (!tokenData.ok) {
-            if (tokenData.error === 'SESSION_LOCKED') {
+            if (tokenData.error === 'SESSION_LOCKED' || tokenData.error === 'RATE_LIMITED') {
               setState({
                 status: 'locked',
                 svg: null,
@@ -136,7 +136,7 @@ export function useCaptcha(options: UseCaptchaOptions = {}): UseCaptchaReturn {
         })
         const data = (await res.json()) as CaptchaIssueResponse
         if (!data.ok) {
-          if (data.error === 'SESSION_LOCKED') {
+          if (data.error === 'SESSION_LOCKED' || data.error === 'RATE_LIMITED') {
             setState({
               status: 'locked',
               svg: null,
@@ -236,6 +236,7 @@ export function useCaptcha(options: UseCaptchaOptions = {}): UseCaptchaReturn {
           // (defensive guard against client/server version skew).
           const isLocked =
             data.error === 'SESSION_LOCKED' ||
+            data.error === 'RATE_LIMITED' ||
             (data.error === 'INCORRECT_ANSWER' &&
               typeof data.attemptsLeft === 'number' &&
               data.attemptsLeft <= 0)

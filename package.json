@@ -37,6 +37,10 @@
       "types": "./dist/server/index.d.ts",
       "import": "./dist/server/index.js"
     },
+    "./server/storage": {
+      "types": "./dist/server/storage/index.d.ts",
+      "import": "./dist/server/storage/index.js"
+    },
     "./react": {
       "types": "./dist/react/index.d.ts",
       "import": "./dist/react/index.js"
