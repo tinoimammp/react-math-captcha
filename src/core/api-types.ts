@@ -66,7 +66,7 @@ export interface CaptchaFailure {
   error: CaptchaErrorCode
   /** Human-readable message. Always present; safe to display to end users. */
   message: string
-  /** Present when `error === 'SESSION_LOCKED'`. Milliseconds until the lock lifts. */
+  /** Present when `error === 'SESSION_LOCKED'` or `'RATE_LIMITED'`. Milliseconds until retry. */
   retryAfterMs?: number
   /** Present when `error === 'INCORRECT_ANSWER'`. Total wrong answers so far. */
   attempts?: number

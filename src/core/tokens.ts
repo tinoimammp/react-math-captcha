@@ -51,15 +51,25 @@ const REVEAL_AUD = 'rmc:reveal'
 
 export interface ChallengeTokenPayload {
   jti: string
+  /** Epoch ms derived from the token's `exp` claim, when present. */
+  expiresAt?: number
 }
 
 export interface RevealTokenPayload {
   jti: string
+  /** Epoch ms derived from the token's `exp` claim, when present. */
+  expiresAt?: number
 }
 
 export interface VerificationTokenPayload {
   jti: string
   scope: string
+  /** Epoch ms derived from the token's `exp` claim, when present. */
+  expiresAt?: number
+}
+
+function extractExpiresAt(exp: unknown): number | undefined {
+  return typeof exp === 'number' && Number.isFinite(exp) ? exp * 1000 : undefined
 }
 
 export async function issueChallengeToken(
@@ -77,9 +87,9 @@ export async function readChallengeToken(
   token: string,
   secret?: string,
 ): Promise<ChallengeTokenPayload> {
-  let payload: { jti?: unknown }
+  let payload: { jti?: unknown; exp?: unknown }
   try {
-    payload = await open<{ jti?: unknown }>(token, { secret, audience: CHALLENGE_AUD })
+    payload = await open<{ jti?: unknown; exp?: unknown }>(token, { secret, audience: CHALLENGE_AUD })
   } catch (e) {
     throw mapOpenError(
       e,
@@ -90,7 +100,8 @@ export async function readChallengeToken(
   if (typeof payload.jti !== 'string') {
     throw new CaptchaError('CHALLENGE_TOKEN_INVALID', 'Malformed challenge token')
   }
-  return { jti: payload.jti }
+  const expiresAt = extractExpiresAt(payload.exp)
+  return expiresAt !== undefined ? { jti: payload.jti, expiresAt } : { jti: payload.jti }
 }
 
 export async function issueVerificationToken(
@@ -109,9 +120,9 @@ export async function readVerificationToken(
   token: string,
   secret?: string,
 ): Promise<VerificationTokenPayload> {
-  let payload: { jti?: unknown; scope?: unknown }
+  let payload: { jti?: unknown; scope?: unknown; exp?: unknown }
   try {
-    payload = await open<{ jti?: unknown; scope?: unknown }>(token, {
+    payload = await open<{ jti?: unknown; scope?: unknown; exp?: unknown }>(token, {
       secret,
       audience: VERIFICATION_AUD,
     })
@@ -125,13 +136,16 @@ export async function readVerificationToken(
   if (typeof payload.jti !== 'string' || typeof payload.scope !== 'string') {
     throw new CaptchaError('VERIFICATION_TOKEN_INVALID', 'Malformed verification token')
   }
-  return { jti: payload.jti, scope: payload.scope }
+  const expiresAt = extractExpiresAt(payload.exp)
+  return expiresAt !== undefined
+    ? { jti: payload.jti, scope: payload.scope, expiresAt }
+    : { jti: payload.jti, scope: payload.scope }
 }
 
 /**
  * Gate token — short-lived ticket required to redeem a challenge via
- * `?action=reveal`. Issued by `?action=gate`. Replay within TTL is fine —
- * the cookie session still rate-limits challenge issuance.
+ * `?action=reveal`. Issued by `?action=gate`. Replay within TTL is fine in
+ * stateless mode — when `storage` is configured, each `jti` is consumed once.
  */
 export async function issueRevealToken(
   jti: string,
@@ -148,9 +162,9 @@ export async function readRevealToken(
   token: string,
   secret?: string,
 ): Promise<RevealTokenPayload> {
-  let payload: { jti?: unknown }
+  let payload: { jti?: unknown; exp?: unknown }
   try {
-    payload = await open<{ jti?: unknown }>(token, {
+    payload = await open<{ jti?: unknown; exp?: unknown }>(token, {
       secret,
       audience: REVEAL_AUD,
     })
@@ -164,5 +178,6 @@ export async function readRevealToken(
   if (typeof payload.jti !== 'string') {
     throw new CaptchaError('REVEAL_TOKEN_INVALID', 'Malformed reveal token')
   }
-  return { jti: payload.jti }
+  const expiresAt = extractExpiresAt(payload.exp)
+  return expiresAt !== undefined ? { jti: payload.jti, expiresAt } : { jti: payload.jti }
 }

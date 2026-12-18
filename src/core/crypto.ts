@@ -13,6 +13,7 @@ import { EncryptJWT, jwtDecrypt, errors as joseErrors } from 'jose'
 import { CaptchaError } from './errors.js'
 
 let cachedKey: { source: string; key: Uint8Array } | null = null
+let cachedHmacKey: { source: string; key: CryptoKey } | null = null
 
 /**
  * Derive a 32-byte key from the configured secret using SHA-256.
@@ -27,7 +28,7 @@ async function getKey(secret: string): Promise<Uint8Array> {
   return key
 }
 
-function resolveSecret(explicit?: string): string {
+export function resolveSecret(explicit?: string): string {
   const fromEnv
     = explicit
     ?? (typeof process !== 'undefined'
@@ -41,6 +42,41 @@ function resolveSecret(explicit?: string): string {
     )
   }
   return fromEnv
+}
+
+/**
+ * Derive a domain-separated Web Crypto HMAC-SHA256 key from the configured
+ * secret. Kept separate from the AES-256-GCM encryption key (`getKey`) so the
+ * same raw key bytes are never shared across primitives.
+ */
+async function getHmacKey(secret: string): Promise<CryptoKey> {
+  if (cachedHmacKey && cachedHmacKey.source === secret) return cachedHmacKey.key
+  const enc = new TextEncoder().encode(`rmc:hmac:v1:${secret}`)
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  )
+  cachedHmacKey = { source: secret, key }
+  return key
+}
+
+/**
+ * Compute an HMAC-SHA256 hex digest keyed with the CAPTCHA secret.
+ * Edge-runtime compatible (uses Web Crypto `crypto.subtle`).
+ */
+export async function hmacSha256Hex(value: string, secret?: string): Promise<string> {
+  const key = await getHmacKey(resolveSecret(secret))
+  const data = new TextEncoder().encode(value)
+  const sig = await crypto.subtle.sign('HMAC', key, data)
+  const bytes = new Uint8Array(sig)
+  let hex = ''
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i]!.toString(16).padStart(2, '0')
+  }
+  return hex
 }
 
 export interface SealOptions {

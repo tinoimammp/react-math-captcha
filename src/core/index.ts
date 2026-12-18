@@ -4,7 +4,7 @@ export * from './renderer.js'
 export * from './session.js'
 export * from './lifecycle.js'
 export * from './tokens.js'
-export { seal, open } from './crypto.js'
+export { seal, open, hmacSha256Hex } from './crypto.js'
 
 // Wire-format / API contract types — shared between server handler and client hook.
 export type {

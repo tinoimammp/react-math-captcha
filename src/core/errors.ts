@@ -52,6 +52,8 @@ export type CaptchaErrorCode =
   // ── Session lifecycle ───────────────────────────────────────────────────
   /** Session is in cooldown after too many failed attempts / reloads. */
   | 'SESSION_LOCKED'
+  /** Client exceeded the challenge issuance rate limit window. */
+  | 'RATE_LIMITED'
 
   // ── Generic ─────────────────────────────────────────────────────────────
   /** Malformed request body / missing required field. */
