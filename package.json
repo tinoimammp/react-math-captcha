@@ -1,6 +1,6 @@
 {
   "name": "react-math-captcha",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Lightweight, self-hosted math CAPTCHA for React & Next.js. No Redis, no tracking, no bloat.",
   "author": {
     "name": "Tino",
