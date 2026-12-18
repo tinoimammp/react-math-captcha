@@ -1,8 +1,9 @@
 # react-math-captcha
 
-Self-hosted math CAPTCHA for React & Next.js. No Redis, no tracking, no third-party.
+Self-hosted math CAPTCHA for React & Next.js. Zero-config stateless cookies by default, optional pluggable storage when you scale. No tracking, no third-party.
 
 - Encrypted cookie sessions (JWE / AES-256-GCM via `jose`)
+- Optional pluggable storage (In-Memory, Redis / Upstash, Cloudflare & Vercel KV) for strict anti-replay & IP rate limiting
 - One-time challenges, expiry, attempt limit, cooldown
 - Drag-to-reveal gate before challenge issuance
 - SVG rendering — SSR-safe, no canvas
@@ -120,10 +121,25 @@ createCaptchaHandler({
   },
   cookie: { sameSite: 'lax', secure: true, maxAgeSec: 1800 },
   render: { width: 200, height: 80, background: '#f3f4f6', foreground: '#111827' },
+
+  // Optional stateful hardening (omit for zero-config stateless cookie mode):
+  storage,                               // CaptchaStorageAdapter
+  rateLimit: {                           // challenge issuance limit per hashed client IP
+    windowMs: 60_000,
+    maxRequests: 15,
+  },
+  trustProxy: true,                      // default: false (ignores X-Forwarded-For unless true)
+  getClientId: (req) => req.headers.get('cf-connecting-ip'),
+  onStorageError: 'fallback-stateless',  // 'fallback-stateless' (default) | 'fail-closed'
+  onError: (err) => console.error('[captcha storage]', err),
 })
 ```
 
-Throws `CaptchaError('CONFIG_ERROR')` at construction if `lockDurationMs` or `verificationTtlMs` exceeds `cookie.maxAgeSec` — a cookie expiring before the lock would silently bypass the cooldown.
+Returns `{ POST, verify }`:
+- `POST` — mount directly in your Next.js App Router `route.ts`.
+- `verify(tokenOrFormData, scope?, overrideOpts?)` — convenience wrapper around `verifyCaptchaToken` pre-bound with your handler's `storage`, `secret`, `cookie`, `trustProxy`, `getClientId`, and `onStorageError` settings.
+
+Throws `CaptchaError('CONFIG_ERROR')` at construction if `lockDurationMs` or `verificationTtlMs` exceeds `cookie.maxAgeSec`, or if `rateLimit` is configured without a `storage` adapter.
 
 ### `verifyCaptchaToken(token, scope?, opts?)`
 
@@ -133,7 +149,10 @@ Throws `CaptchaError` on any failure. Consumes the token on success (single-use)
 await verifyCaptchaToken(formData)                           // scope='global'
 await verifyCaptchaToken(formData, 'login')
 await verifyCaptchaToken(rawTokenString, 'login')
-await verifyCaptchaToken(formData, 'login', { inputName: 'myField' })
+await verifyCaptchaToken(formData, 'login', {
+  inputName: 'myField',
+  storage,                                                   // enforces server-side JTI anti-replay
+})
 ```
 
 ```ts
@@ -149,6 +168,111 @@ try {
   throw err
 }
 ```
+
+---
+
+## Storage modes (Stateless vs Pluggable Storage)
+
+`react-math-captcha` has **zero hard runtime storage dependencies** (`ioredis`, `redis`, and `@upstash/redis` are never installed unless you bring them).
+
+### 1. Stateless mode (default — zero config)
+
+No Redis or database needed. Session state, attempt counters, and active challenges live inside an encrypted `HttpOnly` JWE cookie (`A256GCM`).
+
+```ts
+// app/api/captcha/route.ts
+import { createCaptchaHandler } from 'react-math-captcha/server'
+export const { POST } = createCaptchaHandler()
+```
+
+### 2. Redis / Upstash mode (multi-instance & serverless production)
+
+`createRedisStorage` uses structural typing and works out of the box with **`@upstash/redis`**, **`ioredis`**, and **`redis` (`node-redis` v4/v5)**.
+
+```ts
+// lib/captcha.ts
+import { Redis } from '@upstash/redis' // or `import Redis from 'ioredis'` / `createClient` from 'redis'
+import { createCaptchaHandler, createRedisStorage } from 'react-math-captcha/server'
+
+const redis = Redis.fromEnv()
+export const captchaStorage = createRedisStorage(redis, { keyPrefix: 'rmc:' })
+
+export const captcha = createCaptchaHandler({
+  storage: captchaStorage,
+  trustProxy: true, // enable behind Vercel / Cloudflare / Nginx / ALB
+  rateLimit: {
+    windowMs: 60_000, // 1 minute
+    maxRequests: 15,  // max 15 new challenges per hashed IP per minute
+  },
+  onStorageError: 'fallback-stateless', // keep forms working if Redis has a transient blip
+  onError: (err) => console.error('[captcha]', err),
+})
+```
+
+```ts
+// app/api/captcha/route.ts
+import { captcha } from '@/lib/captcha'
+export const { POST } = captcha
+```
+
+```ts
+// app/register/actions.ts
+'use server'
+import { captcha } from '@/lib/captcha'
+
+export async function register(formData: FormData) {
+  await captcha.verify(formData, 'register')
+  // or: await verifyCaptchaToken(formData, 'register', { storage: captchaStorage })
+}
+```
+
+### 3. In-Memory mode (single-instance Node server & tests)
+
+Lightweight bounded memory store with lazy TTL expiration and an `.unref()` background sweep timer so Node processes exit cleanly without leaking memory.
+
+```ts
+import { createCaptchaHandler, createMemoryStorage } from 'react-math-captcha/server'
+
+const storage = createMemoryStorage({
+  maxEntries: 10_000,
+  cleanupIntervalMs: 60_000,
+})
+
+export const captcha = createCaptchaHandler({
+  storage,
+  trustProxy: true,
+  rateLimit: { windowMs: 60_000, maxRequests: 15 },
+})
+```
+
+### 4. Cloudflare Workers KV / Vercel KV & Custom adapters
+
+```ts
+import { createKvStorage, type CaptchaStorageAdapter } from 'react-math-captcha/server'
+
+const storage = createKvStorage(env.CAPTCHA_KV, { keyPrefix: 'rmc:' })
+```
+
+> **Note on Workers KV eventual consistency:** Cloudflare Workers KV is eventually consistent across global edge POPs and lacks atomic `SET NX` / `INCR`. `createKvStorage` enforces exact sub-minute TTLs via timestamped envelopes and serializes operations per isolate, providing best-effort protection on Workers KV (and atomic protection when backed by `@vercel/kv`). For strict global atomic anti-replay across regions, prefer `createRedisStorage` with Redis / Upstash.
+
+You can also plug in any custom store (Postgres, DynamoDB, SQLite, Durable Objects) by implementing `CaptchaStorageAdapter`:
+
+```ts
+import type { CaptchaStorageAdapter } from 'react-math-captcha/server'
+
+const customStorage: CaptchaStorageAdapter = {
+  async get(key) { /* return string | null */ },
+  async set(key, value, ttlMs) { /* store with TTL */ },
+  async setIfNotExists(key, value, ttlMs) { /* optional atomic SET NX PX -> boolean */ },
+  async increment(key, ttlMs) { /* atomic counter -> number | { count, resetAt } */ },
+  async delete(key) { /* optional early cleanup */ },
+}
+```
+
+### Privacy-safe client IP handling
+
+- **Safe proxy defaults:** Forwarded headers (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`) are **ignored** unless `trustProxy: true` is explicitly set, preventing attackers from spoofing `X-Forwarded-For` to bypass lockouts.
+- **HMAC-SHA256 hashing:** Client IPs (and custom `getClientId` values) are hashed using HMAC-SHA256 keyed with `CAPTCHA_SECRET` before hitting Redis/KV — raw user IP addresses are never stored in plain text.
 
 ---
 
@@ -236,13 +360,13 @@ import type { CaptchaIssueResponse, CaptchaVerifyResponse } from 'react-math-cap
 **Reveal flow** — `REVEAL_TOKEN_MISSING` · `REVEAL_TOKEN_EXPIRED` · `REVEAL_TOKEN_INVALID`
 **Challenge flow** — `CHALLENGE_TOKEN_MISSING` · `CHALLENGE_TOKEN_EXPIRED` · `CHALLENGE_TOKEN_INVALID` · `CHALLENGE_NOT_FOUND` · `CHALLENGE_ALREADY_USED` · `INCORRECT_ANSWER`
 **Verification flow** — `VERIFICATION_TOKEN_MISSING` · `VERIFICATION_TOKEN_EXPIRED` · `VERIFICATION_TOKEN_INVALID` · `VERIFICATION_SCOPE_MISMATCH`
-**Other** — `SESSION_LOCKED` (429) · `INVALID_INPUT` · `CONFIG_ERROR` · `INTERNAL_ERROR`
+**Other** — `SESSION_LOCKED` (429) · `RATE_LIMITED` (429) · `INVALID_INPUT` · `CONFIG_ERROR` · `INTERNAL_ERROR`
 
 UI behavior in `<MathCaptcha />`:
 
 - `REVEAL_TOKEN_*` → returns to slider
 - `CHALLENGE_*` / `INCORRECT_ANSWER` → stays in modal, auto-loads new challenge
-- `SESSION_LOCKED` → shows countdown, auto-unlocks when `retryAfterMs` elapses
+- `SESSION_LOCKED` / `RATE_LIMITED` → shows countdown, auto-unlocks when `retryAfterMs` elapses
 
 ---
 
@@ -413,9 +537,16 @@ createCaptchaHandler({ operators: ['+'] })
 
 ## Security model
 
-Designed to stop **casual abuse** — spam bots, replay attacks, low-effort automation.
+Designed to stop **casual and scripted HTTP abuse** — spam bots, replay attacks, cookie-stripping brute force, and low-effort automation.
 
-**Not** designed to stop AI OCR, LLM solvers, CAPTCHA farms, or enterprise botnets.
+- **Stateless mode (default):** Challenge answers and session counters are sealed inside `A256GCM` JWE cookies (`jose`) — clients cannot read answers or forge tokens without `CAPTCHA_SECRET`. Great for low-to-medium traffic apps without extra infrastructure. Because state lives solely in the client's cookie, a custom HTTP script can reset failed-attempt counters by dropping cookies between requests or replay a captured pre-consumption `(cookie, token)` pair within its short 30s TTL.
+- **Pluggable storage mode (`storage`):** Closes stateless cookie gaps in production:
+  - **Strict server-side anti-replay:** Consumed reveal, challenge, and verification token IDs (`jti`) are stored atomically (`SET NX PX`) for their remaining TTL, blocking both sequential and concurrent replays across cloned or fresh cookies.
+  - **Cookie-independent lockouts:** Failed attempts and cooldown locks are tracked per HMAC-SHA256 hashed client IP alongside cookie state, so dropping cookies no longer resets `maxAttempts`.
+  - **Challenge issuance rate limiting:** Optional `rateLimit: { windowMs, maxRequests }` caps how many challenges a single hashed client IP can request per window.
+  - **Configurable resilience:** `onStorageError: 'fallback-stateless'` (default) degrades gracefully to encrypted cookies if Redis has a transient outage, or `'fail-closed'` rejects with HTTP `503` when strict enforcement is mandatory.
+
+**Not** designed to stop AI OCR, LLM solvers, human CAPTCHA farms, or distributed residential botnets.
 
 > Make abuse annoying and expensive, not impossible.
 
